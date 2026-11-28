@@ -203,9 +203,13 @@ a:hover{color:color-mix(in srgb,var(--accent) 80%,#fff)}
 .stat span{font-size:12px;color:var(--muted)}
 .stat-hero b{font-size:40px;letter-spacing:-.04em}
 /* week-over-week trend: brass when the figure grew, ice when it shrank */
-.trend{font-size:12px;font-style:normal;letter-spacing:0;white-space:nowrap;color:var(--muted);cursor:default}
+.trend{font-size:12px;font-style:normal;letter-spacing:0;white-space:nowrap;color:var(--muted);cursor:default;
+       display:inline-flex;flex-direction:column;align-items:flex-start;gap:2px}
 .trend.up{color:var(--warn)}
 .trend.down{color:var(--cold)}
+/* under the arrow: the two weeks as a line, its colour follows the arrow */
+.trend svg{width:28px;height:8px;display:block;overflow:visible}
+.trend polyline{fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;opacity:.65}
 
 /* cards and grids */
 .card{background:var(--surface);border:1px solid var(--hair);border-radius:var(--radius);padding:20px 22px;
@@ -607,12 +611,12 @@ const DATA = /*__DATA__*/null;
     for (const day of days) {
       const dg = DATA.groups.map(() => 0);
       const dow = (new Date(day.d + 'T00:00:00').getDay() + 6) % 7;
-      let dcalls = 0; const du = [0, 0, 0, 0], dt = [0, 0, 0, 0];   // load units and tokens: cache reads, cache writes + input, answer, thinking
+      let dcalls = 0; const du = [0, 0, 0, 0], dt = [0, 0, 0, 0], dsess = new Set();   // load units and tokens: cache reads, cache writes + input, answer, thinking
       for (const [name, v] of Object.entries(day.p)) {
         const gi = groupIndex[DATA.projects[name]] ?? DATA.groups.length - 1;
         const P = A.byProject[name] || (A.byProject[name] = { sec: 0, msgs: 0, calls: 0, output: 0, sessions: new Set(), group: DATA.projects[name] });
         P.sec += v.sec; P.msgs += v.msgs; A.sec += v.sec; A.msgs += v.msgs; A.byGroup[gi] += v.sec; dg[gi] += v.sec;
-        v.sessions.forEach((s) => { P.sessions.add(s); A.sessions.add(s); });
+        v.sessions.forEach((s) => { P.sessions.add(s); A.sessions.add(s); dsess.add(s); });
         (v.hours || []).forEach((s, h) => { A.heat[dow][h] += s; });
         for (const [m, x] of Object.entries(v.models)) {
           const M = A.byModel[m] || (A.byModel[m] = { calls: 0, output: 0, cache_read: 0 });
@@ -625,7 +629,7 @@ const DATA = /*__DATA__*/null;
           du[2] += f * (x.output - th) * w.output / 1e6; du[3] += f * th * w.output / 1e6;
         }
       }
-      A.daily.push({ d: day.d, groups: dg, total: dg.reduce((a, b) => a + b, 0), calls: dcalls, units: du, tok: dt });
+      A.daily.push({ d: day.d, groups: dg, total: dg.reduce((a, b) => a + b, 0), calls: dcalls, units: du, tok: dt, sess: dsess.size });
       run += dg.reduce((a, b) => a + b, 0);
       A.cum.push({ d: day.d, sec: run });
     }
@@ -1093,14 +1097,23 @@ const DATA = /*__DATA__*/null;
     const WK = [[-6, 0], [-13, -7]];
     const W = current.id === '30d' ? WK.map(([a, b]) => aggregate({ from: addDays(DATA.today, a), to: addDays(DATA.today, b) })) : null;
     const [now, was] = W && W[1].days.length ? W.map(figures) : [];
+    // under the arrow, the line of the two weeks as the days have them: one point a day, drawn from the usage data
+    const rows = W ? W[1].daily.concat(W[0].daily).map((r) => {
+      const work = DATA.work_groups.reduce((s, g) => s + r.groups[groupIndex[g]], 0);
+      return [r.total, r.total ? 100 * work / r.total : 0, r.calls, r.tok[2] + r.tok[3], r.sess];
+    }) : null;
     const trend = (i) => {
+      const a = rows ? rows.map((p) => p[i]) : [], mx = Math.max(...a), mn = Math.min(...a);
+      const line = a.length > 1 ? `<svg class="spark" viewBox="0 0 28 8"><polyline points="${a.map((x, k) =>
+        `${(2 + 24 * k / (a.length - 1)).toFixed(1)},${(6.5 - 5 * (x - mn) / (mx - mn || 1)).toFixed(1)}`).join(' ')}"/></svg>` : '';
+      if (!was) return line && `<i class="trend flat">${line}</i>`;
       const t = now[i], w = was[i];
-      if (!t.pp && !w.n) return '';
+      if (!t.pp && !w.n) return line && `<i class="trend flat">${line}</i>`;
       const d = t.pp ? t.n - w.n : 100 * (t.n - w.n) / w.n;
       const s = ru(Math.abs(d), 0), dir = s === '0' ? 'flat' : d > 0 ? 'up' : 'down';
-      return `<i class="trend ${dir}" data-i="${i}">${{ up: '↑', down: '↓', flat: '→' }[dir]} ${s}${t.pp ? ' pp' : ' %'}</i>`;
+      return `<i class="trend ${dir}" data-i="${i}">${{ up: '↑', down: '↓', flat: '→' }[dir]} ${s}${t.pp ? ' pp' : ' %'}${line}</i>`;
     };
-    $('stats').innerHTML = figures(A).map((t, i) => `<div class="stat${t.hero ? ' stat-hero' : ''}"><b>${t.v}${was ? trend(i) : ''}</b><span>${t.k}</span></div>`).join('');
+    $('stats').innerHTML = figures(A).map((t, i) => `<div class="stat${t.hero ? ' stat-hero' : ''}"><b>${t.v}${trend(i)}</b><span>${t.k}</span></div>`).join('');
     const span = ([a, b]) => `${fmtDate(addDays(DATA.today, a))}–${fmtDate(addDays(DATA.today, b))}`;
     if (was) $('stats').querySelectorAll('.trend').forEach((n) => bindTip(n, `<b>week over week</b><br>${span(WK[0])}: ${now[n.dataset.i].v}<br>${span(WK[1])}: ${was[n.dataset.i].v}`));
   }
