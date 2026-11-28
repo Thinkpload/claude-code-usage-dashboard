@@ -64,5 +64,35 @@
   ],
   "git_authors": [],
 
-  "artifact_url": null
+  "artifact_url": null,
+
+  "dashboard": "claude",
+  "glm": {
+    "models": ["glm*"],
+    "model_labels": {
+      "glm-5.4": "GLM-5.4",
+      "glm-5.3-flash": "GLM-5.3-Flash",
+      "glm-5.3": "GLM-5.3"
+    },
+    "token_weights": {
+      "glm-5.4":       { "input": 460, "cache_create": 0, "cache_read": 110, "output": 1600 },
+      "glm-5.3-flash": { "input": 115, "cache_create": 0, "cache_read": 28,  "output": 400 },
+      "glm-5.3":       { "input": 690, "cache_create": 0, "cache_read": 170, "output": 2400 },
+      "default":       { "input": 690, "cache_create": 0, "cache_read": 170, "output": 2400 }
+    },
+    "plans": {
+      "lite": { "label": "Lite", "five": 2000,  "week": 10000 },
+      "pro":  { "label": "Pro",  "five": 12000, "week": 60000 },
+      "max":  { "label": "Max",  "five": 28000, "week": 140000 }
+    },
+    "plan_history": [
+      { "from": "2026-01-01", "plan": "pro" }
+    ],
+    "observations": [],
+    "week_reset": null,
+    "boosts": [],
+    "peak": { "weekdays": [0, 1, 2, 3, 4], "from": 14, "to": 18, "tz_offset_hours": 8, "off_peak": 0.5 },
+    "quota_url": "https://api.z.ai/api/monitor/usage/quota/limit",
+    "artifact_url": null
+  }
 }

@@ -11,12 +11,14 @@ renders dashboard.html + dashboard.artifact.html.
     claude-usage-dashboard --register-refresh   # Windows: let the refresh button on the dashboard rebuild it
     claude-usage-dashboard --observe 20 --fable 34          # /usage reading by hand: all-models week and Fable
     claude-usage-dashboard --observe 20 --fable 34 --reset "2026-09-17 20:00" --factor 1.5 --at "2026-09-12 05:50"
+    claude-usage-dashboard --dashboard glm       # the dashboard for the z.ai GLM Coding Plan (dashboard.glm.html); config "dashboard" picks the usual one
 
 From a checkout, with nothing installed: python -m claude_usage_dashboard
 """
 import argparse
 import bisect
 import calendar
+import copy
 import fnmatch
 import glob
 import hashlib
@@ -37,6 +39,7 @@ CONFIG_PATH = os.path.join(OUT_DIR, "config.json")
 HISTORY_PATH = os.path.join(OUT_DIR, "history.json")
 TEMPLATE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "template.html")
 CREDENTIALS_PATH = os.path.join(HOME, ".claude", ".credentials.json")
+SETTINGS_PATH = os.path.join(HOME, ".claude", "settings.json")   # where Claude Code keeps a third-party endpoint's key (env)
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"   # the endpoint behind Claude Code's own /usage panel
 REFRESH_URL = "claude-usage://refresh"                     # the dashboard's refresh button; --register-refresh teaches Windows to open it
 REFRESH_KEY = r"Software\Classes\claude-usage"
@@ -124,7 +127,41 @@ DEFAULT_CONFIG = {
     # (patterns passed to git --author).
     "git_roots": [{"path": "~/code", "depth": 2}],
     "git_authors": [],
+    # Which dashboard a plain run builds: "claude", or "glm" for Claude Code on the z.ai GLM Coding Plan.
+    "dashboard": "claude",
+    # The GLM dashboard's own settings, under the common ones (time zone, groups, holidays, git): z.ai's published
+    # rules, as of November 2026. It reads the same logs and lands beside the Claude page as dashboard.glm.html.
+    "glm": {
+        "models": ["glm*"],
+        "model_labels": {"glm-5.4": "GLM-5.4", "glm-5.3-flash": "GLM-5.3-Flash", "glm-5.3": "GLM-5.3"},
+        # The plan's credit multipliers x 100, so that one unit is one credit: a call's tokens x these / 1M. Writing
+        # to the cache is free on the plan.
+        "token_weights": {
+            "glm-5.4": {"input": 460, "cache_create": 0, "cache_read": 110, "output": 1600},
+            "glm-5.3-flash": {"input": 115, "cache_create": 0, "cache_read": 28, "output": 400},
+            "glm-5.3": {"input": 690, "cache_create": 0, "cache_read": 170, "output": 2400},
+            "default": {"input": 690, "cache_create": 0, "cache_read": 170, "output": 2400},
+        },
+        # What a plan holds: credits in one 5-hour window and in a week. Published, so no reading is needed to
+        # know them; z.ai's reading says how much of them is gone, whoever spent it.
+        "plans": {"lite": {"label": "Lite", "five": 2000, "week": 10000}, "pro": {"label": "Pro", "five": 12000, "week": 60000},
+                  "max": {"label": "Max", "five": 28000, "week": 140000}},
+        "plan_history": [{"from": "2026-01-01", "plan": "pro"}],
+        "observations": [],
+        "week_reset": None,
+        "boosts": [],
+        # Off-peak, a call is charged "off_peak" of its credits. Peak is Monday to Friday, 14:00-18:00 in Singapore.
+        "peak": {"weekdays": [0, 1, 2, 3, 4], "from": 14, "to": 18, "tz_offset_hours": 8, "off_peak": 0.5},
+        # z.ai's own counter of the plan, the call its usage plugin makes.
+        "quota_url": "https://api.z.ai/api/monitor/usage/quota/limit",
+        "artifact_url": None,
+    },
 }
+
+# What the GLM dashboard takes from the common settings; everything else comes from its own section.
+SHARED = ("tz_offset_hours", "idle_minutes", "break_minutes", "remind_after_minutes", "holidays", "lang", "strip_prefixes",
+          "aliases", "groups", "work_groups", "git_roots", "git_authors")
+MODEL_RE = re.compile(r'"model"\s*:\s*"([^"]*)"')
 
 
 def tz(cfg):
@@ -171,9 +208,38 @@ def load_config():
     for k in ("token_weights", "model_labels"):
         if isinstance(user.get(k), dict):
             cfg[k] = {**DEFAULT_CONFIG[k], **user[k]}
+    mine = user.get("glm")
+    if isinstance(mine, dict):   # the GLM section keeps the models and plans added to the code later, too
+        cfg["glm"] = {**DEFAULT_CONFIG["glm"], **mine,
+                      **{k: {**DEFAULT_CONFIG["glm"][k], **mine[k]} for k in ("token_weights", "model_labels", "plans") if isinstance(mine.get(k), dict)}}
     if not os.path.exists(CONFIG_PATH):
         save_json(CONFIG_PATH, cfg)
     return cfg
+
+
+def glm_config(cfg):
+    """The GLM dashboard's settings: its own section under the common ones, so none of the Claude plans, promos and
+    readings leaks into it. What a run changes in it goes back with save_glm()."""
+    return {**{k: cfg.get(k) for k in SHARED}, **copy.deepcopy(cfg["glm"])}
+
+
+def save_glm(cfg, gcfg):
+    """Keep what a GLM run changed (a reading, the week's reset, a plan z.ai reports) in config "glm"."""
+    cfg["glm"] = {k: v for k, v in gcfg.items() if k not in SHARED or k in cfg["glm"]}
+    return cfg
+
+
+def model_filter(cfg):
+    """keep(model) for a dashboard that counts only some models (config "models": ["glm*"]); None counts them all."""
+    pats = cfg.get("models")
+    return (lambda m: any(fnmatch.fnmatch(m, p) for p in pats)) if pats else None
+
+
+def has_model(path, keep):
+    """Does the session log hold a call by a model keep() lets through? Read raw: only the lines that name a model
+    are looked at."""
+    with open(path, encoding="utf8") as fh:
+        return any(m and keep(m.group(1)) for line in fh if '"model"' in line for m in [MODEL_RE.search(line)])
 
 
 def project_name(slug, cfg):
@@ -296,14 +362,18 @@ def presence_days(busy, yours, cfg, acts=()):
     return dict(out)
 
 
-def scan(cfg, projects_dir=PROJECTS_DIR, presence=None, since=None, report=None):
+def scan(cfg, projects_dir=PROJECTS_DIR, presence=None, since=None, report=None, keep=None):
     """day -> project -> {sec, hours[24], msgs, sessions, models}. One API call = one requestId.
     A dict passed as presence is filled with presence_days() over every project.
     With since (a date) only days from it on come back, and a file untouched since the midnight before it is not
     read: its records are all older, and a gap or a stretch reaching into since starts no earlier than that midnight.
-    report(share of bytes read) follows the progress."""
+    report(share of bytes read) follows the progress.
+    keep(model) -> bool leaves the other models' calls out, and a session log holding none of theirs is not read:
+    its time is not theirs either. Where the price changes by the hour (config "peak") a call is charged then and
+    there, and its units go on record with its tokens."""
     days = defaultdict(lambda: defaultdict(new_project_day))
     idle = timedelta(minutes=cfg["idle_minutes"])
+    priced = bool(cfg.get("peak"))
     busy, yours, acts = [], [], []  # every session's active gaps; the moments of your own messages; of Claude's replies and tool results
     cutoff = datetime.combine(since - timedelta(days=1), datetime.min.time(), tzinfo=tz(cfg)).timestamp() if since else None
     todo = []                       # (project dir, [(file, size)]) still to read
@@ -322,7 +392,7 @@ def scan(cfg, projects_dir=PROJECTS_DIR, presence=None, since=None, report=None)
         for f, size, skip in files:
             rel = os.path.relpath(f, pd).replace("\\", "/")
             sid = rel.split("/")[0].replace(".jsonl", "")
-            if skip:
+            if skip or (keep and not has_model(f, keep)):
                 skipped.add(sid)
                 continue
             pending = {}            # Skill tool-call id -> skill name
@@ -373,6 +443,8 @@ def scan(cfg, projects_dir=PROJECTS_DIR, presence=None, since=None, report=None)
                             continue
                         seen.add(key)
                         model = m.get("model", "?")
+                        if keep and not keep(model):
+                            continue
                         mm = days[d][name]["models"][model]
                         tok = {"input": u.get("input_tokens") or 0, "cache_create": u.get("cache_creation_input_tokens") or 0,
                                "cache_read": u.get("cache_read_input_tokens") or 0, "output": u.get("output_tokens") or 0,
@@ -381,8 +453,10 @@ def scan(cfg, projects_dir=PROJECTS_DIR, presence=None, since=None, report=None)
                         for k, v in tok.items():
                             mm[k] += v
                         # where the spend goes
-                        w = weights_for(model, cfg)
-                        units = units_of({model: tok}, cfg)
+                        w = weights_for(model, cfg, dt)
+                        units = units_of({model: tok}, cfg, dt)
+                        if priced:
+                            mm["units"] = mm.get("units", 0.0) + units
                         ins = days[d][name]["ins"]
                         ins["units"] += units
                         ctx = tok["input"] + tok["cache_read"] + tok["cache_create"]
@@ -442,7 +516,7 @@ def merge(history, fresh, presence=None):
     for d, projects in fresh.items():
         hd = days.setdefault(d, {})
         for name, v in projects.items():
-            models = {m: dict(x) for m, x in v["models"].items() if x["calls"]}
+            models = {m: (dict(x, units=round(x["units"], 3)) if "units" in x else dict(x)) for m, x in v["models"].items() if x["calls"]}
             ins = {k: (dict(x) if isinstance(x, dict) else x) for k, x in v["ins"].items()}
             for k in ("units", "side_units", "cache_create_units", "first_call_units"):
                 ins[k] = round(ins[k], 3)
@@ -474,8 +548,14 @@ def weight_key(model, cfg):
     return "default"
 
 
-def weights_for(model, cfg):
-    return cfg["token_weights"][weight_key(model, cfg)]
+def weights_for(model, cfg, t=None):
+    """A model's weights; at moment t, with the peak-hour discount then in force (config "peak")."""
+    w = cfg["token_weights"][weight_key(model, cfg)]
+    if t is None or not cfg.get("peak"):
+        return w
+    p = cfg["peak"]
+    q = t.astimezone(timezone(timedelta(hours=p.get("tz_offset_hours", 0))))
+    return w if q.weekday() in p["weekdays"] and p["from"] <= q.hour < p["to"] else {k: v * p["off_peak"] for k, v in w.items()}
 
 
 def model_warnings(data, cfg, days_back=30):
@@ -493,11 +573,15 @@ def model_warnings(data, cfg, days_back=30):
     return out
 
 
-def units_of(models, cfg):
-    """Load units = tokens x weights (per 1M)."""
+def units_of(models, cfg, t=None):
+    """Load units = tokens x weights (per 1M), at moment t. A model entry carrying "units" was priced call by call,
+    a price that changes by the hour: what it was charged is on record."""
     total = 0.0
     for m, x in models.items():
-        w = weights_for(m, cfg)
+        if "units" in x:
+            total += x["units"]
+            continue
+        w = weights_for(m, cfg, t)
         total += sum(x.get(k, 0) * w[k] for k in ("input", "cache_create", "cache_read", "output")) / 1e6
     return total
 
@@ -615,9 +699,11 @@ def calibrate(history, cfg):
             fable[plan][1] += o["fable_pct"] / 100.0 * factor
     out = {}
     for plan in cfg["plans"]:
-        k, budget = fit_fable_load(rows[plan]) if rows[plan] else (1.0, None)
+        fixed = cfg["plans"][plan].get("week")   # a plan with a published budget (z.ai's credits) is known without a reading
+        k, budget = fit_fable_load(rows[plan]) if rows[plan] and not fixed else (1.0, None)
         f = fable[plan]
-        out[plan] = {"all": budget, "fable": f[0] / f[1] if f[1] else None, "fable_load": k, "estimated": not rows[plan]}
+        out[plan] = {"all": float(fixed) if fixed else budget, "fable": f[0] / f[1] if f[1] else None, "fable_load": k,
+                     "estimated": not rows[plan] and not fixed}
     ref = next((pl for pl in out if out[pl]["all"]), None)
     for plan, v in out.items():
         if v["all"] is None:
@@ -634,8 +720,10 @@ def calibrate(history, cfg):
 def calibrate_five(history, cfg, now):
     """The 5-hour window in load units for the current plan, or None without a reading of it: the units spent since
     each window opened (its reset minus 5 h) over the share /usage showed, pooled like the week's budget, promos
-    divided out and today's applied. Plus the latest reading, so the page knows how much of the open window is left."""
+    divided out and today's applied. Plus the latest reading, so the page knows how much of the open window is left.
+    A plan with a published 5-hour budget (z.ai) takes that for the window's size."""
     plan = plan_on(now.strftime("%Y-%m-%d"), cfg)
+    fixed = cfg["plans"][plan].get("five")
     used = share = 0.0
     last, n = None, 0
     for o in cfg.get("observations", []):
@@ -648,10 +736,10 @@ def calibrate_five(history, cfg, now):
             used += u
             share += o["five_pct"] / 100.0 * (o.get("budget_factor") or boost_factor(t, cfg))
             n += 1
-    if not share:
+    if not share and not (fixed and last):
         return None
-    return {"budget": round(used / share * boost_factor(now, cfg), 1), "pct": last["five_pct"], "reset": last["five_reset"],
-            "at": last.get("at"), "readings": n}
+    return {"budget": round(float(fixed), 1) if fixed else round(used / share * boost_factor(now, cfg), 1), "pct": last["five_pct"],
+            "reset": last["five_reset"], "at": last.get("at"), "readings": n}
 
 
 def build_weeks(history, cfg, now):
@@ -675,9 +763,13 @@ def build_weeks(history, cfg, now):
         fbudget = b["fable"] * f if known and b["fable"] else None
         # a week with a /usage reading of its own follows its latest one: the pooled budget misses limit changes
         # nobody put into boosts (a promo, a new model), and the week would drift away from what /usage shows
+        logged, counted = used, False
         for o in sorted(cfg.get("observations", []), key=lambda o: parse_local(o.get("at") or o["date"], cfg)):
             t = parse_local(o.get("at") or o["date"], cfg)
             if not ws <= t < we or plan_on(t.strftime("%Y-%m-%d"), cfg) != plan:
+                continue
+            if budget and o.get("used") is not None:   # the provider's own counter (z.ai): what was spent in this window, by every tool on the plan
+                used, budget, counted = float(o["used"]), float(o["budget"]), True
                 continue
             u, uf = units_between(history, ws, t, cfg), units_between(history, ws, t, cfg, FABLE)
             if o.get("pct", 0) > 0 and u > 0:
@@ -695,8 +787,12 @@ def build_weeks(history, cfg, now):
                       "fable_units": round(used_f, 2), "fable_budget": round(fbudget, 2) if fbudget else None,
                       "fable_pct": round(100 * used_f / fbudget, 1) if fbudget else None, "fable_load": k,
                       "boost": f, "estimated": not known, "partial": we > now})
+        if counted:
+            weeks[-1]["logged"] = round(logged, 2)   # the share of the week's credits the logs can explain
         ws = we
-    peak = max((w["units"] for w in weeks), default=0)  # drop the run of empty weeks at the start
+    # drop the run of empty weeks at the start; on what the logs saw, so that a week by z.ai's counter does not
+    # make the one before it look empty
+    peak = max((w.get("logged", w["units"]) for w in weeks), default=0)
     while weeks and weeks[0]["units"] < 0.05 * peak:
         weeks.pop(0)
     return weeks, budgets
@@ -727,6 +823,7 @@ def build_billing_months(history, weeks, cfg, now):
         ms, me = (datetime(x.year, x.month, x.day, tzinfo=tz(cfg)) for x in (s, e))
         used = load = budget = 0.0
         covered = timedelta(0)
+        seen = seen_logged = 0.0
         for i, w in enumerate(weeks):
             ws = parse_local(w["start_at"], cfg)
             we = ws + timedelta(days=7) if i < len(weeks) - 1 else max(ws + timedelta(days=7), me)   # the last window holds now: the days ahead run on at its budget
@@ -735,18 +832,21 @@ def build_billing_months(history, weeks, cfg, now):
                 continue
             share = (b - a) / timedelta(days=7)
             covered += b - a
+            seen, seen_logged = seen + w["units"], seen_logged + w.get("logged", w["units"])
             k, u = w["fable_load"], units_between(history, a, min(b, now), cfg)
             used += u
             load += u + (k - 1) * units_between(history, a, min(b, now), cfg, FABLE)
             # in load units, like the week (see build_weeks): a slice whose model mix differs from its week's weighs right
             wl = w["units"] + (k - 1) * w["fable_units"]
             budget += w["budget"] * (wl / w["units"] if w["units"] else 1) * share
-        pct = 100 * load / budget if budget else None
+        # a week by the provider's counter (z.ai) holds what every tool spent: the month takes the same share over its logs
+        ratio = seen / seen_logged if seen_logged else 1.0
+        pct = 100 * load * ratio / budget if budget else None
         if budget and load:
             budget *= used / load  # back to plain units at the month's own model mix, as for a week
-        units = sum(day_units(history, d, cfg) for d in history["days"] if s.isoformat() <= d < e.isoformat())
+        units = ratio * sum(day_units(history, d, cfg) for d in history["days"] if s.isoformat() <= d < e.isoformat())
         out.append({"start": s.isoformat(), "end": (e - timedelta(days=1)).isoformat(), "units": round(units, 1),
-                    "budget": round(budget, 1) if budget else None, "budget_units": round(used, 1),
+                    "budget": round(budget, 1) if budget else None, "budget_units": round(used * ratio, 1),
                     "pct": round(pct, 1) if budget else None,
                     "covered_days": round(covered / timedelta(days=1), 1), "days": (e - s).days, "partial": me > now})
     return out
@@ -950,22 +1050,122 @@ def hide_prompts(data):
                                                   for n, v in day["p"].items()}} for day in data["days"]])
 
 
-def render(data, lang="en"):
+# The GLM page is the same template in other words: what names Claude, Fable and /usage gives way to z.ai's, units
+# become credits, the Fable row is hidden. A rule is (old, new) for every occurrence, (first, last, new) for the first
+# span from `first` up to `last`, and (first, None, new) for the first `first` alone. Rules that no longer match
+# the template are reported, as untranslated strings are.
+GLM_SKIN = {
+    "en": [
+        ("</style>", "#fable-fold,#fable-wrap{display:none}\n</style>"),
+        ('<span><i class="k-dsh"></i>Fable</span>', ""),
+        ('<span><i class="sw" style="background:var(--r3)"></i>Fable</span><span class="muted">? - that plan\'s budget is not calibrated</span>', ""),
+        ("Claude Code usage", "GLM Coding Plan usage"),
+        ("Claude Code · ${DATA.limits.plan_now}", "z.ai GLM Coding Plan · ${DATA.limits.plan_now}"),
+        (": calibrated · ${nObs} readings`", ": the plan's credits, as z.ai counts them`"),
+        ("(() => { const last = DATA.limits.observations[nObs - 1]; return `", "without a reading of their own.`; })()",
+         "(() => { const last = DATA.limits.observations[nObs - 1] || {}, f5 = DATA.limits.five_hour; return `Plan ${DATA.limits.plan_now} on z.ai: "
+         "${ru(bud.all || 0, 0)} credits a week${f5 ? ` and ${ru(f5.budget, 0)} in one 5-hour window` : ''}. "
+         "${last.at ? `What is left comes from z.ai (latest ${last.at}: ${last.pct} %${last.five_pct != null ? ` of the week, ${last.five_pct} % of the 5-hour window` : ''}).` "
+         ": 'No reading from z.ai yet: the percentage is counted from the logs.'} "
+         "The logs see Claude Code only; the rest of the plan's spend is visible to z.ai alone. Week windows start ${DATA.limits.week_reset || 'Monday'}.`; })()"),
+        ("<b>All models</b><br>${ru(cur.units, 0)} of ${ru(cur.budget, 0)} units - ${ru(cur.pct, 0)} %<br>",
+         "<b>All models</b><br>${ru(cur.units, 0)} of ${ru(cur.budget, 0)} credits - ${ru(cur.pct, 0)} %<br>"
+         "${cur.logged != null ? `<span class=\"k\">of them, in the Claude Code logs</span> ${ru(cur.logged, 0)} credits<br>` : ''}"),
+        ("Sized from ${f5.readings} /usage readings of the 5-hour limit.", "The size is the plan's 5-hour credits."),
+        ("in load units, from the logs; skills count only the re-reading of their text from cache, /usage counts more broadly",
+         "in plan credits, from the logs; skills count only the re-reading of their text from cache; z.ai's own reading counts more broadly"),
+        ("Anthropic does not publish what an effort level costs.", "z.ai does not publish what an effort level costs."),
+        ("reach for Fable and subagents on the hard problems", "reach for GLM-5.4 and subagents on the hard problems"),
+        ("<p><b>The limit.</b> Anthropic does not publish limits in tokens.", "was tested and does not hold.</p>",
+         "<p><b>The limit.</b> The plan counts credits: a call's tokens times its model's multipliers, divided by 10,000; off-peak "
+         "(all but Monday to Friday 14:00-18:00 in Singapore) a call is charged half. The logs give Claude Code's spend; what is left "
+         "of the week and of the 5-hour window comes from z.ai's own reading, the one its usage plugin reads too. Other tools on the "
+         "same plan spend from the same credits, so z.ai counts more than the logs do; a week without a reading is counted from the "
+         "logs and is understated. The plan's key from settings.json is used for that one request and is never printed.</p>"),
+        ("'fetching /usage'", "'asking z.ai'"),
+        ("load units", "credits"),
+        (re.compile(r"(?<=[\}\>\]]) units"), " credits"),
+    ],
+    "ru": [
+        ("</style>", "#fable-fold,#fable-wrap{display:none}\n</style>"),
+        ('<span><i class="k-dsh"></i>Fable</span>', ""),
+        ('<span><i class="sw" style="background:var(--r3)"></i>Fable</span><span class="muted">? — бюджет тарифа не откалиброван</span>', ""),
+        ("Счётчик Claude Code", "Счётчик GLM Coding Plan"),
+        ("Claude Code · ${DATA.limits.plan_now}", "z.ai GLM Coding Plan · ${DATA.limits.plan_now}"),
+        (": откалибровано · ${nObs} показ.`", ": кредиты плана, как их считает z.ai`"),
+        ("(() => { const last = DATA.limits.observations[nObs - 1]; return `", "процента не имеют.`; })()",
+         "(() => { const last = DATA.limits.observations[nObs - 1] || {}, f5 = DATA.limits.five_hour; return `План ${DATA.limits.plan_now} в z.ai: "
+         "${ru(bud.all || 0, 0)} кредитов в неделю${f5 ? ` и ${ru(f5.budget, 0)} за 5 часов` : ''}. "
+         "${last.at ? `Остаток — из показания z.ai (последнее ${last.at}: ${last.pct} %${last.five_pct != null ? ` за неделю, ${last.five_pct} % за 5 часов` : ''}).` "
+         ": 'Показаний z.ai ещё нет: процент по журналам.'} "
+         "Журналы видят только Claude Code, остальной расход плана виден только z.ai. Окна недели с ${DATA.limits.week_reset || 'понедельника'}.`; })()"),
+        ("<b>Все модели</b><br>${ru(cur.units, 0)} из ${ru(cur.budget, 0)} ед. — ${ru(cur.pct, 0)} %<br>",
+         "<b>Все модели</b><br>${ru(cur.units, 0)} из ${ru(cur.budget, 0)} кредитов — ${ru(cur.pct, 0)} %<br>"
+         "${cur.logged != null ? `<span class=\"k\">из них по журналам Claude Code</span> ${ru(cur.logged, 0)} кредитов<br>` : ''}"),
+        ("Размер окна — по показаниям 5-часового лимита в /usage: ${f5.readings}.", "Размер окна — 5-часовые кредиты тарифа."),
+        ("в единицах нагрузки лимита, по журналам; навыки — только перечитывание их текста из кэша, /usage считает шире",
+         "в кредитах плана z.ai, по журналам; навыки — только перечитывание их текста из кэша; показание z.ai считает шире"),
+        ("Anthropic не публикует, во что обходится уровень усилия.", "z.ai не публикует, во что обходится уровень усилия."),
+        ("можно смелее брать Fable и субагентов на сложное", "можно смелее брать GLM-5.4 и субагентов на сложное"),
+        ("<p><b>Лимит.</b> Anthropic не публикует лимиты в токенах.", "пересчёт «Pro = Max ÷ 5» проверен и не сходится.</p>",
+         "<p><b>Лимит.</b> План считает кредиты: токены вызова × множители модели / 10 000; вне часов пик (все, кроме пн–пт 14:00–18:00 "
+         "по Сингапуру) вызов стоит вдвое дешевле. По журналам считается расход Claude Code, а остаток недели и 5-часового окна берётся "
+         "из показания z.ai — то же, что читает его официальный плагин. Другие инструменты на том же плане тратят те же кредиты, "
+         "поэтому z.ai считает больше журналов; неделя без показания считается по журналам и от того занижена. Ключ плана из "
+         "settings.json идёт только в этот запрос и нигде не печатается.</p>"),
+        ("'запрашиваю /usage'", "'спрашиваю остаток у z.ai'"),
+        ("единицы нагрузки", "кредиты"),
+        ("ед. нагрузки", "кредитов"),
+        ("ед.", "кредитов"),
+    ],
+}
+
+
+def skin_glm(tpl, lang):
+    """Reword the template for the GLM dashboard in its language; a language without rules stays as it is."""
+    missing = []
+    for rule in GLM_SKIN.get(lang, ()):
+        if len(rule) == 3:
+            first, last, new = rule
+            i = tpl.find(first)
+            j = i + len(first) if last is None else tpl.find(last, i + len(first))
+            if i < 0 or j < 0:
+                missing.append(first)
+                continue
+            tpl = tpl[:i] + new + tpl[j + (len(last) if last else 0):]
+        else:
+            first, new = rule
+            if hasattr(first, "pattern"):
+                tpl, n = first.subn(lambda m: new, tpl)
+            else:
+                n = tpl.count(first)
+                tpl = tpl.replace(first, new)
+            if not n:
+                missing.append("glm wording: " + (first.pattern if hasattr(first, "pattern") else first)[:80])
+    return tpl, missing
+
+
+def render(data, lang="en", suffix="", skin=None):
+    """suffix names a second dashboard's files beside the first ones (dashboard.glm.html, data.glm.json); skin(tpl, lang)
+    rewords the page for it, and its rules that no longer match the template come back with the untranslated strings."""
     with open(TEMPLATE_PATH, encoding="utf8") as f:
         tpl = f.read()
     tpl, missing = localize(tpl, lang)
+    if skin:
+        tpl, lost = skin(tpl, lang)
+        missing += lost
     head, body = tpl.split("<!--BODY-->", 1)
     payload = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
     shared = body.replace("/*__DATA__*/null", json.dumps(dict(hide_prompts(data), refresh_url=None), ensure_ascii=False).replace("<", "\\u003c"))  # a published page cannot reach this machine, nor carry your words
     body = body.replace("/*__DATA__*/null", payload)
     full = (f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">' + head + "</head><body>" + body + "</body></html>")
-    paths = (os.path.join(OUT_DIR, "dashboard.html"), os.path.join(OUT_DIR, "dashboard.artifact.html"))
+    paths = tuple(os.path.join(OUT_DIR, f"dashboard{suffix}{ext}") for ext in (".html", ".artifact.html"))
     for path, content in zip(paths, (full, head + shared)):
         with open(path, "w", encoding="utf8") as f:
             f.write(content)
-    save_json(os.path.join(OUT_DIR, "data.json"), data)  # the same data on its own, for a hand-written template
-    with open(os.path.join(OUT_DIR, "dashboard.design.html"), "w", encoding="utf8") as f:  # sample for Claude Design
+    save_json(os.path.join(OUT_DIR, f"data{suffix}.json"), data)  # the same data on its own, for a hand-written template
+    with open(os.path.join(OUT_DIR, f"dashboard{suffix}.design.html"), "w", encoding="utf8") as f:  # sample for Claude Design
         f.write(full.replace(payload, json.dumps(trim_for_design(hide_prompts(data)), ensure_ascii=False).replace("<", "\\u003c")))
     return paths, missing
 
@@ -998,6 +1198,18 @@ def summary(data, days_back=30):
     if done:
         lines.append(f"Full calibrated weeks ({len(done)}): {sum(w['pct'] for w in done) / len(done):.0f}% on average")
     return "\n".join(lines)
+
+
+def quota_line(data):
+    """One line on the plan: z.ai's counter for the week, how much of it the logs explain, and the open 5-hour window."""
+    cur = data["weeks"][-1] if data["weeks"] else None
+    if not cur:
+        return "z.ai: no week with GLM calls yet"
+    five = data["limits"].get("five_hour") or {}
+    logged = f" (the logs explain {cur['logged']:.0f})" if cur.get("logged") is not None else ""
+    return (f"z.ai: {cur['units']:.0f} of {cur['budget']:.0f} credits this week{logged}" if cur["budget"]
+            else f"z.ai: {cur['units']:.0f} credits this week, the plan's budget is unknown") + \
+        (f"; 5-hour window {five['pct']:.1f} %, resets {five['reset']}" if five else "")
 
 
 def parse_usage(payload, cfg):
@@ -1056,6 +1268,58 @@ def fetch_usage(cfg):
     return obs, reset, parse_credit(payload, cfg)
 
 
+def parse_quota(payload, cfg, now):
+    """z.ai's answer -> a reading {"pct", "used", "budget", "five_pct", "five_reset", "level"} and the week's reset in
+    local time, or (None, None) without a weekly limit in it. Of two credit limits the smaller one is the 5-hour window
+    (a fifth of the week on every plan); one alone is told by how far its reset is. pct is the share used; "used" and
+    "budget" are the week's credits by z.ai's own counter, whoever spent them."""
+    data = payload.get("data") or {}
+    when = lambda lim: (datetime.fromtimestamp(lim["nextResetTime"] / 1000, tz=timezone.utc) + timedelta(seconds=30)).astimezone(tz(cfg))
+    used = lambda lim: round(100 * lim["currentValue"] / lim["usage"], 1)
+    lims = [lim for lim in data.get("limits") or []
+            if lim.get("type") == "CREDIT_LIMIT" and lim.get("nextResetTime") and lim.get("usage") and lim.get("currentValue") is not None]
+    five = week = None
+    if len(lims) >= 2:
+        five, week = min(lims, key=lambda lim: lim["usage"]), max(lims, key=lambda lim: lim["usage"])
+    elif lims:
+        five, week = (lims[0], None) if (when(lims[0]) - now).total_seconds() <= 5.5 * 3600 else (None, lims[0])
+    if not week:
+        return None, None
+    obs = {"pct": used(week), "used": week["currentValue"], "budget": week["usage"]}
+    if five:
+        obs["five_pct"], obs["five_reset"], obs["five_budget"] = used(five), when(five).strftime("%Y-%m-%d %H:%M"), five["usage"]
+    if data.get("level"):
+        obs["level"] = data["level"]
+    return obs, when(week).strftime("%Y-%m-%d %H:%M")
+
+
+def fetch_quota(cfg):
+    """Read the GLM Coding Plan's own counter, the call z.ai's usage plugin makes, with the plan's key Claude Code
+    works with (~/.claude/settings.json, env ANTHROPIC_AUTH_TOKEN), through the same proxy if one is set. The key
+    goes to the host it was issued for and nowhere else: pointed at another provider, Claude Code's key is not
+    z.ai's to ask, so nothing is sent. The key is never printed. Raises RuntimeError with a reason when it cannot."""
+    env = load_json(SETTINGS_PATH, {}).get("env") or {}
+    import urllib.error, urllib.parse, urllib.request  # only here: the hook must not pay for them
+    host = urllib.parse.urlsplit(cfg["quota_url"]).netloc
+    if urllib.parse.urlsplit(env.get("ANTHROPIC_BASE_URL") or "").netloc != host:
+        raise RuntimeError(f"Claude Code is not on {host}, so the key in {SETTINGS_PATH} is not theirs to ask")
+    if not env.get("ANTHROPIC_AUTH_TOKEN"):
+        raise RuntimeError(f"no ANTHROPIC_AUTH_TOKEN in {SETTINGS_PATH}")
+    proxies = {k[:-6].lower(): v for k, v in env.items() if k.lower() in ("http_proxy", "https_proxy")}
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies)) if proxies else urllib.request.build_opener()
+    req = urllib.request.Request(cfg["quota_url"], headers={"Authorization": env["ANTHROPIC_AUTH_TOKEN"], "Accept": "application/json"})
+    try:
+        with opener.open(req, timeout=20) as r:
+            payload = json.load(r)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"HTTP {e.code}" + (" - the plan's key is not accepted" if e.code in (401, 403) else ""))
+    except OSError as e:
+        raise RuntimeError(f"network: {getattr(e, 'reason', e)}")
+    if not isinstance(payload, dict):
+        raise RuntimeError("the answer is not what the usage plugin gets")
+    return payload
+
+
 def record_observation(cfg, obs, now):
     """Add a reading; a rerun within the hour replaces the last one instead of piling up entries, unless a new
     5-hour window opened in between: the last reading of the one that closed is what sizes the window."""
@@ -1098,6 +1362,7 @@ def main(argv=None):
     ap.add_argument("--reset", metavar="'YYYY-MM-DD HH:MM'", help="the week's reset moment, from /usage")
     ap.add_argument("--factor", type=float, default=1.0, help="budget multiplier for the reading's week (1.5 during a +50%% promo)")
     ap.add_argument("--no-fetch", action="store_true", help="do not fetch the /usage reading with the Claude Code login token")
+    ap.add_argument("--dashboard", choices=("claude", "glm"), help="which dashboard to build: the Claude one, or the one for the z.ai GLM Coding Plan (default: config 'dashboard', else claude)")
     ap.add_argument("--open", action="store_true", help="open dashboard.html in a browser")
     ap.add_argument("--adopt", metavar="FILE.html", help="adopt a look: HTML from Claude Design -> template.html, then rebuild")
     ap.add_argument("--out-dir", metavar="DIR", help=f"data directory: config, history, rendered pages (default: {OUT_DIR})")
@@ -1122,6 +1387,10 @@ def main(argv=None):
         return
     cfg = load_config()
     now = datetime.now(tz(cfg))
+    which = args.dashboard or cfg.get("dashboard", "claude")
+    base, cfg = cfg, glm_config(cfg) if which == "glm" else cfg
+    suffix, keep, skin, history_path = (".glm", model_filter(cfg), skin_glm, os.path.join(OUT_DIR, "history.glm.json")) if which == "glm" \
+        else ("", None, None, HISTORY_PATH)
     if args.register_refresh:
         if os.name != "nt":
             raise SystemExit("--register-refresh is Windows-only; elsewhere refresh from a scheduler or by hand")
@@ -1149,32 +1418,48 @@ def main(argv=None):
             changed = True
         elif not args.no_fetch:
             try:
-                obs, reset, credit = fetch_usage(cfg)
+                credit = None
+                if which == "glm":
+                    obs, reset = parse_quota(fetch_quota(cfg), cfg, now)
+                else:
+                    obs, reset, credit = fetch_usage(cfg)
                 obs["at"] = now.strftime("%Y-%m-%d %H:%M")        # no budget_factor: a promo comes from config "boosts"
                 record_observation(cfg, obs, now)
                 cfg["week_reset"] = reset
+                today = now.strftime("%Y-%m-%d")
+                if which == "glm" and obs.get("level") and obs["level"] != plan_on(today, cfg):
+                    # z.ai names the plan in force: a new one counts from today, with the credits z.ai reports
+                    cfg["plans"].setdefault(obs["level"], {"label": obs["level"].capitalize(), "five": obs.get("five_budget"), "week": obs["budget"]})
+                    cfg["plan_history"].append({"from": today, "plan": obs["level"]})
                 if credit:
                     cfg["cloud_credit"] = dict(credit, at=obs["at"])
                 changed = True
-                fable = f"{obs['fable_pct']:.0f} %" if "fable_pct" in obs else "-"
-                print(f"/usage reading fetched: week {obs['pct']:.0f} %, Fable {fable}, resets {reset}")
+                if which == "glm":
+                    print(f"z.ai reading fetched: {obs['used']} of {obs['budget']} credits this week ({obs['pct']:.1f} %), "
+                          f"5-hour window {obs.get('five_pct', '-')} %, resets {reset}")
+                else:
+                    fable = f"{obs['fable_pct']:.0f} %" if "fable_pct" in obs else "-"
+                    print(f"/usage reading fetched: week {obs['pct']:.0f} %, Fable {fable}, resets {reset}")
             except RuntimeError as e:
-                print(f"/usage reading not fetched ({e}) - calibrating from earlier readings")
+                print(f"z.ai reading not fetched ({e}) - the week is counted from the logs alone" if which == "glm"
+                      else f"/usage reading not fetched ({e}) - calibrating from earlier readings")
         if changed:
-            save_json(CONFIG_PATH, cfg)
+            save_json(CONFIG_PATH, save_glm(base, cfg) if which == "glm" else cfg)
 
         step("scan", 5)
-        history = load_json(HISTORY_PATH, {"days": {}})
+        history = load_json(history_path, {"days": {}})
         since = datetime.fromisoformat(history["updated"]).date() if args.quick and history.get("updated") else None
         pres = {}
-        history = merge(history, scan(cfg, presence=pres, since=since, report=lambda x: step("scan", 5 + 80 * x)), pres)
+        history = merge(history, scan(cfg, presence=pres, since=since, report=lambda x: step("scan", 5 + 80 * x), keep=keep), pres)
         history["updated"] = now.isoformat()
-        save_json(HISTORY_PATH, history)
+        save_json(history_path, history)
         step("build", 85)
         data = build_data(history, cfg, now)
         step("render", 95)
-        paths, missing = render(data, args.lang or cfg.get("lang", "en"))
+        paths, missing = render(data, args.lang or cfg.get("lang", "en"), suffix, skin)
         print(summary(data))
+        if which == "glm":
+            print(quota_line(data))
         for w in model_warnings(data, cfg):
             print(w)
         if missing:

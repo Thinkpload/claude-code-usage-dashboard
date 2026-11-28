@@ -5,6 +5,9 @@ template as `const DATA = …`. Times are local (`tz_offset_hours` from the sett
 `YYYY-MM-DD` strings, seconds and tokens are integers. `data.json` holds your raw prompt text (the
 `prompts` keys): before publishing a page built on it, hash or drop those keys, as `hide_prompts()` does for the artifact.
 
+The GLM Coding Plan dashboard (`"dashboard": "glm"`) writes the same shape to `data.glm.json`, with a history of its
+own in `history.glm.json`: only the `glm*` models, units = the plan's credits, and the fields marked "GLM" below.
+
 ```jsonc
 {
   "generated": "2026-09-12 04:45",      // when it was built
@@ -52,6 +55,8 @@ template as `const DATA = …`. Times are local (`tz_offset_hours` from the sett
          "models": {                     // model ->
            "claude-opus-5": {"calls": 286, "input": 6000, "cache_create": 1600000,
                              "cache_read": 83853000, "output": 440000, "thinking": 102000}
+                                         // GLM only: "units": 12.4 — the credits these calls were charged, priced call by
+                                         // call (off-peak is half); what a sum of tokens x weights would overstate
          }}}}
   ],
 
@@ -66,6 +71,8 @@ template as `const DATA = …`. Times are local (`tz_offset_hours` from the sett
      "fable_load": 2.0,                  // the plan's fable_load (see limits.budgets) the window's pct is counted with
      "boost": 1.5,                       // promo multiplier for this window
      "estimated": false,                 // true = this plan has no reading of its own (so no percentage)
+     "logged": 83.9,                     // GLM only: of the week's units, the share the logs explain. The units themselves are
+                                         // z.ai's own counter (whatever tool spent them) when the week holds a reading
      "partial": true}                    // the window is still running
   ],
 
@@ -89,6 +96,7 @@ template as `const DATA = …`. Times are local (`tz_offset_hours` from the sett
                                          // to the readings (how much harder Fable loads the limit than its API price says), 1 without enough of them
     "observations": [{"at": "2026-09-12 05:50", "pct": 20, "fable_pct": 34,
                       "five_pct": 74, "five_reset": "2026-09-12 07:40"}],   // the 5-hour window, when fetched
+                                         // GLM readings come from z.ai itself and carry "used" and "budget": the week's credits by its counter
     "week_reset": "2026-09-17 20:00",    // or null (weeks start Monday)
     "cloud_credit": {"limit": 250, "used": 1.38, "expires": "2026-11-05 10:59", "at": "2026-09-28 01:20"},  // or null
     "five_hour": {"budget": 130.3,       // one 5-hour window in load units (current plan, today's promo), pooled over readings

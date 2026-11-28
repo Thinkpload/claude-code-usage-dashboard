@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 from datetime import date, datetime, timedelta, timezone
+from unittest import mock
 
 from claude_usage_dashboard import usage_report as ur
 
@@ -658,6 +659,199 @@ def test_break_check_never_raises():
                 assert datetime.fromisoformat(json.load(f)["last"]).tzinfo is not None, "the state file starts afresh"
         finally:
             ur.set_out_dir(old)
+
+
+# ---------- the GLM dashboard: Claude Code on the z.ai GLM Coding Plan ----------
+
+def glm_call(ts, req, model="glm-5.4", cache=100_000, out=1000):
+    return {"type": "assistant", "timestamp": ts, "requestId": req,
+            "message": {"model": model, "usage": {"input_tokens": 1, "cache_read_input_tokens": cache, "output_tokens": out}}}
+
+
+def glm_settings(**over):
+    cfg = ur.glm_config({**CFG, "glm": {**ur.DEFAULT_CONFIG["glm"], **over}})
+    cfg["git_roots"] = []
+    return cfg
+
+
+def test_glm_scan_counts_glm_sessions_only_and_charges_by_the_hour():
+    """Only the calls by the dashboard's models are counted, and only their sessions' time; off-peak a call is
+    charged half, and what it was charged goes on record with its tokens."""
+    peak, off, sat = "2026-11-25T07:00:00Z", "2026-11-25T20:00:00Z", "2026-11-28T07:00:00Z"   # Wed 15:00, Wed 23:00 and Sat 15:00 in Singapore
+    with tempfile.TemporaryDirectory() as root:
+        write_session(root, SLUG, "g1", [user("2026-11-25T06:59:00Z"), glm_call(peak, "r1"), glm_call(off, "r2"), glm_call(sat, "r3")])
+        write_session(root, SLUG, "c1", [user("2026-09-01T12:00:00Z"), asst("2026-09-01T12:00:05Z", "r9")])
+        write_session(root, SLUG, "m1", [user("2026-11-25T21:00:00Z"), asst("2026-11-25T21:00:05Z", "r8", model="<synthetic>"),
+                                         glm_call("2026-11-25T21:00:10Z", "r7", model="glm-5.3-flash", cache=10_000)])
+        cfg = glm_settings()
+        pres = {}
+        days = ur.scan(cfg, root, presence=pres, keep=ur.model_filter(cfg))
+        plain = ur.scan(CFG, root)
+    full = 100_000 * 110 / 1e6 + 1000 * 1600 / 1e6 + 1 * 460 / 1e6      # 12.6 credits at the standard rate
+    assert sorted(days) == ["2026-11-25", "2026-11-26", "2026-11-28"] and sorted(pres) == ["2026-11-25", "2026-11-26"], "a session without a GLM call leaves neither days nor time"
+    g = days["2026-11-25"]["acme-api"]
+    assert list(g["models"]) == ["glm-5.4"] and g["models"]["glm-5.4"]["calls"] == 2 and g["msgs"] == 1, g["models"]
+    assert abs(g["models"]["glm-5.4"]["units"] - 1.5 * full) < 1e-9 and abs(g["ins"]["units"] - 1.5 * full) < 1e-9, g["ins"]["units"]
+    assert abs(ur.units_of(g["models"], cfg) - 1.5 * full) < 1e-9, "what was charged is on record, not priced again"
+    assert abs(days["2026-11-28"]["acme-api"]["models"]["glm-5.4"]["units"] - 0.5 * full) < 1e-9, "the weekend is off-peak all day"
+    m = days["2026-11-26"]["acme-api"]
+    assert list(m["models"]) == ["glm-5.3-flash"] and m["models"]["glm-5.3-flash"]["calls"] == 1 and m["msgs"] == 1, "a call by another model in the same session is left out"
+    assert "units" not in plain["2026-11-25"]["acme-api"]["models"]["glm-5.4"], "without an hourly price the units are not put on record"
+    hist = ur.merge({"days": {}}, days)
+    assert hist["days"]["2026-11-25"]["acme-api"]["models"]["glm-5.4"]["units"] == round(1.5 * full, 3)
+    for mdl in ur.DEFAULT_CONFIG["glm"]["model_labels"]:
+        assert ur.weights_for(mdl, cfg) is cfg["token_weights"][mdl], mdl + " is weighted by its own row"
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.example.json"), encoding="utf8") as f:
+        example = json.load(f)
+    assert example["glm"] == ur.DEFAULT_CONFIG["glm"] and example["dashboard"] == "claude", "config.example.json drifted from DEFAULT_CONFIG"
+
+
+def test_glm_plans_are_published_and_the_week_follows_zai():
+    """The plan's credits are the budget, readings or not; a reading from z.ai's own counter sets the week's spend,
+    whoever spent it, and the share the logs explain stays beside it."""
+    cfg = glm_settings(week_reset="2026-12-03 16:37", plan_history=[{"from": "2026-11-24", "plan": "pro"}])   # Wed 16:37 -> Wed 16:37
+    tok = {"calls": 1, "input": 0, "cache_create": 0, "cache_read": 0, "output": 0, "thinking": 0, "units": 700.0}
+    day = {"P": {"sec": 0, "hours": [3600 if h == 10 else 0 for h in range(24)], "msgs": 0, "sessions": [], "models": {"glm-5.4": tok}}}
+    hist = {"days": {"2026-11-25": day, "2026-11-27": day}}
+    now = ur.parse_local("2026-11-27 21:40", cfg)
+    b = ur.calibrate(hist, cfg)
+    assert b["pro"]["all"] == 60000 and not b["pro"]["estimated"] and b["lite"]["all"] == 10000 and b["max"]["estimated"] is False, b
+    weeks, _ = ur.build_weeks(hist, cfg, now)
+    assert [w["start"] for w in weeks] == ["2026-11-19", "2026-11-26"] and weeks[-1]["partial"], weeks
+    assert weeks[0]["units"] == 700 and weeks[0]["pct"] == 1.2 and "logged" not in weeks[0], "no reading: the logs alone against the plan"
+    assert ur.calibrate_five(hist, cfg, now) is None, "no reading of the 5-hour window yet"
+    month = ur.build_billing_months(hist, weeks, cfg, now)[0]
+    assert month["units"] == 1400 and month["pct"] == 0.5, month
+    cfg["observations"] = [{"at": "2026-11-27 21:40", "pct": 25.7, "used": 15436, "budget": 60000, "five_pct": 16.4,
+                            "five_reset": "2026-11-28 01:52", "level": "pro"}]
+    weeks, _ = ur.build_weeks(hist, cfg, now)
+    cur, first = weeks[-1], weeks[0]
+    assert cur["units"] == 15436 and cur["budget"] == 60000 and cur["pct"] == 25.7 and cur["logged"] == 700, cur
+    assert cur["fable_pct"] is None and cur["estimated"] is False and cur["boost"] == 1
+    assert first["units"] == 700 and first["pct"] == 1.2, "a week on the logs alone is not dropped beside z.ai's counter"
+    f = ur.calibrate_five(hist, cfg, now)
+    assert f["budget"] == 12000 and f["pct"] == 16.4 and f["reset"] == "2026-11-28 01:52", f
+    month = ur.build_billing_months(hist, weeks, cfg, now)[0]
+    assert month["units"] == 16136.0 and month["budget_units"] == 16136.0 and month["pct"] == 6.3, "the month takes z.ai's share of the week over the logs"
+    line = ur.quota_line({"weeks": weeks, "limits": {"five_hour": f}})
+    assert "15,436 of 60,000" not in line and "15436 of 60000 credits this week (the logs explain 700)" in line and "16.4 %" in line, line
+
+
+def test_parse_quota_from_zai_answer():
+    """The shape /api/monitor/usage/quota/limit returned on 2026-11-27: of two credit limits the smaller one is the 5-hour window."""
+    cfg = dict(CFG)
+    now = ur.parse_local("2026-11-27 21:40", cfg)
+    five = {"type": "CREDIT_LIMIT", "unit": 3, "number": 5, "usage": 12000, "currentValue": 1966, "remaining": 10033, "percentage": 16, "nextResetTime": 1795819913740}
+    week = {"type": "CREDIT_LIMIT", "unit": 6, "number": 1, "usage": 60000, "currentValue": 15436, "remaining": 44563, "percentage": 25, "nextResetTime": 1796305024983}
+    obs, reset = ur.parse_quota({"code": 200, "data": {"level": "pro", "limits": [five, week]}}, cfg, now)
+    assert obs == {"pct": 25.7, "used": 15436, "budget": 60000, "five_pct": 16.4, "five_reset": "2026-11-28 01:52", "five_budget": 12000, "level": "pro"}, obs
+    assert reset == "2026-12-03 16:37"                                                      # epoch milliseconds -> +3
+    assert ur.parse_quota({"data": {"limits": [week]}}, cfg, now) == ({"pct": 25.7, "used": 15436, "budget": 60000}, "2026-12-03 16:37")
+    assert ur.parse_quota({"data": {"limits": [five]}}, cfg, now) == (None, None)             # one that resets within 5 hours is not the week's
+    assert ur.parse_quota({"data": {"limits": []}}, cfg, now) == (None, None) and ur.parse_quota({}, cfg, now) == (None, None)
+
+
+def test_fetch_quota_sends_the_key_only_to_its_own_host():
+    """The plan's key goes to the host Claude Code is pointed at and nowhere else: on another provider nothing is sent."""
+    import http.server
+    import threading
+    seen = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("Authorization")))
+            body = json.dumps({"data": {"level": "pro", "limits": []}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    old, base = ur.SETTINGS_PATH, f"http://127.0.0.1:{srv.server_port}"
+    no_proxy = {k: "" for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY")}   # a proxy set in the shell would not pass localhost
+    try:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, no_proxy):
+            ur.SETTINGS_PATH = os.path.join(tmp, "settings.json")
+            cfg = glm_settings(quota_url=base + "/api/monitor/usage/quota/limit")
+            for env, why in (({"ANTHROPIC_BASE_URL": "https://api.anthropic.com", "ANTHROPIC_AUTH_TOKEN": "a-claude-key"}, "not theirs"),
+                             ({"ANTHROPIC_BASE_URL": base + "/api/anthropic"}, "no ANTHROPIC_AUTH_TOKEN")):
+                ur.save_json(ur.SETTINGS_PATH, {"env": env})
+                try:
+                    ur.fetch_quota(cfg)
+                    raised = ""
+                except RuntimeError as e:
+                    raised = str(e)
+                assert why in raised and "a-claude-key" not in raised, raised
+            assert seen == [], "nothing was sent"
+            ur.save_json(ur.SETTINGS_PATH, {"env": {"ANTHROPIC_BASE_URL": base + "/api/anthropic", "ANTHROPIC_AUTH_TOKEN": "a-plan-key"}})
+            assert ur.fetch_quota(cfg)["data"]["level"] == "pro" and seen == [("/api/monitor/usage/quota/limit", "a-plan-key")], seen
+    finally:
+        ur.SETTINGS_PATH = old
+        srv.shutdown()
+
+
+def test_glm_page_is_the_same_template_in_other_words():
+    """dashboard.glm.html beside dashboard.html: the words that name Claude, Fable and /usage give way to z.ai's, every
+    rule still finds its place in the template, and the Claude page is not touched."""
+    data = {"refresh_url": None, "today": "2026-11-27", "days": [], "commits": {}, "projects": {}, "weeks": [], "billing_months": []}
+    old = ur.OUT_DIR
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            ur.set_out_dir(tmp)
+            ru_paths, ru_missing = ur.render(data, "ru", ".glm", ur.skin_glm)
+            ru_page, ru_shared = (open(p, encoding="utf8").read() for p in ru_paths)   # read at once: the next render writes the same names
+            en_paths, en_missing = ur.render(data, "en", ".glm", ur.skin_glm)
+            en_page = open(en_paths[0], encoding="utf8").read()
+            plain, missing = ur.render(data, "en")
+            files = sorted(os.listdir(tmp))
+            claude = open(plain[0], encoding="utf8").read()
+        finally:
+            ur.set_out_dir(old)
+    assert not ru_missing and not en_missing and not missing, (ru_missing, en_missing)
+    assert files == ["dashboard.artifact.html", "dashboard.design.html", "dashboard.glm.artifact.html", "dashboard.glm.design.html",
+                     "dashboard.glm.html", "dashboard.html", "data.glm.json", "data.json"], files
+    assert ru_paths[0].endswith("dashboard.glm.html") and '"refresh_url": null' in ru_shared, "the page for an artifact carries no refresh link"
+    assert "Счётчик GLM Coding Plan" in ru_page and "GLM Coding Plan usage" in en_page and "<h1>Claude Code usage</h1>" in claude
+    for page in (ru_page, en_page):
+        assert "#fable-fold,#fable-wrap{display:none}" in page and '<span><i class="k-dsh"></i>Fable</span>' not in page
+        assert "z.ai GLM Coding Plan · ${DATA.limits.plan_now}" in page and "const last = DATA.limits.observations[nObs - 1] || {}" in page
+        assert "cur.logged != null" in page and "charged(m, x)" in page
+    assert "Счётчик Claude Code" not in ru_page and "единицы нагрузки" not in ru_page and " ед." not in ru_page and "'спрашиваю остаток у z.ai'" in ru_page
+    assert "load units" not in en_page and "'asking z.ai'" in en_page and "z.ai does not publish what an effort level costs." in en_page
+    # a language without rules stays as it is; a rule whose text is gone from the template is reported, not skipped in silence
+    assert ur.skin_glm("<title>Claude Code usage</title>", "de") == ("<title>Claude Code usage</title>", [])
+    rules = {"xx": [("no such words", "x"), ("<p>a</p>", "<p>b</p>", "<p>c</p>"), ("<p>", None, "<div>")]}
+    with mock.patch.object(ur, "GLM_SKIN", rules):
+        assert ur.skin_glm("<title>t</title><p>a</p><p>b</p>", "xx") == ("<title>t</title><div>c</p>", ["glm wording: no such words"])
+
+
+def test_a_plain_run_builds_the_dashboard_the_config_names():
+    """With "dashboard": "glm" the scheduled command builds dashboard.glm.html and a history of its own, and leaves
+    dashboard.html alone; what the run learns goes under config "glm", not over the Claude settings."""
+    old, scan = ur.OUT_DIR, ur.scan
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as root:
+        write_session(root, SLUG, "g1", [user("2026-11-25T20:00:00Z"), glm_call("2026-11-25T20:00:05Z", "r1")])
+        ur.set_out_dir(tmp)
+        ur.save_json(ur.CONFIG_PATH, {"dashboard": "glm", "glm": {"plan_history": [{"from": "2026-11-24", "plan": "pro"}]}})
+        ur.scan = lambda cfg, projects_dir=None, **kw: scan(cfg, projects_dir=root, **kw)
+        try:
+            ur.main(["--no-fetch", "--reset", "2026-12-03 16:37"])
+            files = sorted(os.listdir(tmp))
+            with open(os.path.join(tmp, "config.json"), encoding="utf8") as f:
+                cfg = json.load(f)
+            ur.main(["--no-fetch", "--dashboard", "claude"])
+            both = sorted(os.listdir(tmp))
+        finally:
+            ur.set_out_dir(old)
+            ur.scan = scan
+    assert "dashboard.glm.html" in files and "history.glm.json" in files and "dashboard.html" not in files, files
+    assert "dashboard.html" in both and "history.json" in both, both
+    assert cfg["dashboard"] == "glm" and cfg["glm"]["week_reset"] == "2026-12-03 16:37" and cfg["glm"]["plans"]["pro"]["week"] == 60000, cfg["glm"]
+    assert cfg["glm"]["boosts"] == [] and cfg["glm"]["observations"] == [] and cfg["week_reset"] is None and cfg["boosts"] == [], "the Claude settings stay theirs"
 
 
 if __name__ == "__main__":

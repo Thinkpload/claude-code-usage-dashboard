@@ -527,5 +527,6 @@
  "} units · ${ru(d.calls)}": "} ед. · ${ru(d.calls)}",
  "} tok`": "} ток.`",
  "   // a tenth of the nice step: no half-empty card": "   // десятая доля круглого шага: карточка не пустует наполовину",
- "\">load units: ${ru(sum, 0)} in the period, ${ru(avg, avg < 10 ? 1 : 0)} a day on average (dashed)</span>": "\">единицы нагрузки: ${ru(sum, 0)} за период, в среднем ${ru(avg, avg < 10 ? 1 : 0)} в день (пунктир)</span>"
+ "\">load units: ${ru(sum, 0)} in the period, ${ru(avg, avg < 10 ? 1 : 0)} a day on average (dashed)</span>": "\">единицы нагрузки: ${ru(sum, 0)} за период, в среднем ${ru(avg, avg < 10 ? 1 : 0)} в день (пунктир)</span>",
+ "  // tokens x weights against what was charged: 1, unless the day's entry carries x.units (priced call by call, where the price changes by the hour)": "  // токены × веса против того, что реально списано: 1, если у записи дня нет x.units (оценка вызов за вызовом, там, где цена меняется по часам)"
 }

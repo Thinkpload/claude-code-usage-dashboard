@@ -147,9 +147,31 @@ Copy `config.example.json` to `~/.claude/usage-report/config.json` and edit. The
 | `git_roots`, `git_authors` | where your repos live and which author patterns count as you |
 | `idle_minutes` | the gap after which time stops being active |
 | `lang` | `en`, or `ru` for the Russian page |
+| `dashboard` | `"claude"` (default) or `"glm"`: which page a plain run builds; see below |
 
 `--out-dir DIR` points the whole thing at a different data directory, which is how the demo builds
 without touching anything of yours.
+
+## Claude Code on the z.ai GLM Coding Plan
+
+If Claude Code talks to z.ai (`ANTHROPIC_BASE_URL=https://api.z.ai/api/anthropic`), the same logs make a second
+dashboard for that plan. Set `"dashboard": "glm"` in `config.json` and every run — the scheduler's, the refresh
+button's — builds `dashboard.glm.html` beside `dashboard.html` instead of the Claude page; `--dashboard claude`
+still builds the Claude one by hand.
+
+- **In the plan's credits.** Only the `glm*` models are counted, with the time of the sessions that made those
+  calls. A unit is a credit: the plan's multipliers per model, and half off-peak (peak is Monday to Friday
+  14:00–18:00 in Singapore), priced call by call because the price changes by the hour.
+- **Published limits, a real reading.** The plans' 5-hour and weekly credits are known, so nothing is calibrated.
+  What is left of them comes from z.ai itself on every run: the quota endpoint its own `glm-plan-usage` plugin
+  reads, called with the plan's key from `~/.claude/settings.json`. The key goes to that host and nowhere else —
+  pointed at another provider, nothing is sent — and is never printed.
+- **Both numbers.** The week follows z.ai's counter, whoever spent the credits; the page also shows the share the
+  Claude Code logs explain, since other tools on the same plan key are invisible to the logs.
+- **The same page in other words.** Credits instead of load units, z.ai instead of Claude Code and `/usage` where
+  the words named them, no Fable row.
+
+Details and the settings under `glm` are in [SKILL.md](SKILL.md).
 
 ## As a Claude Code skill
 
@@ -200,6 +222,9 @@ Use both. They answer different questions.
   `/usage`, most visibly right after a cloud routine has run; daily readings even it out.
 - Fetching the reading is undocumented API: it is the call the `/usage` panel makes, and it may
   change. When it stops working the run says so and falls back to the readings it already has.
+- For the GLM dashboard z.ai's quota endpoint is undocumented too (the shape is the one of
+  November 2026). Without a reading the week is counted from the logs alone and is understated, and
+  the page says so.
 - Skill cost counts only the re-reading of a skill's text out of cache; `/usage` counts more broadly.
 - Your project names are in the report. Think before you put the rendered page somewhere public.
 

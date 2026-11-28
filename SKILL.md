@@ -1,13 +1,14 @@
 ---
 name: claude-usage-report
-description: Use when the user asks how much time or how many tokens Claude Code has spent (this project, all projects, this month), asks to refresh or publish the usage dashboard, gives a /usage percentage to calibrate the weekly limit, or says "how much have I spent on Claude", "token stats", "refresh the usage dashboard", "work vs personal split", "percent of the limit", "usage report".
+description: Use when the user asks how much time or how many tokens Claude Code has spent (this project, all projects, this month), asks to refresh or publish the usage dashboard, gives a /usage percentage to calibrate the weekly limit, asks how much is left of the z.ai GLM Coding Plan, or says "how much have I spent on Claude", "token stats", "refresh the usage dashboard", "work vs personal split", "percent of the limit", "GLM credits left", "z.ai quota", "usage report".
 ---
 
 # Claude Code usage report
 
 Counts active hours, tokens, project split (three groups) and weekly-limit usage from the local
 session logs (`~/.claude/projects/**/*.jsonl`); accumulates history so Claude Code's 30-day log
-pruning does not erase anything; renders a dashboard and can publish it as an artifact.
+pruning does not erase anything; renders a dashboard and can publish it as an artifact. The same
+logs make a second dashboard for Claude Code on the z.ai GLM Coding Plan, in the plan's credits.
 
 | What | Where |
 |---|---|
@@ -17,6 +18,7 @@ pruning does not erase anything; renders a dashboard and can publish it as an ar
 | Daily history | `~/.claude/usage-report/history.json` |
 | Dashboard for a browser / for an artifact | `~/.claude/usage-report/dashboard.html` / `dashboard.artifact.html` |
 | The same data without a page | `~/.claude/usage-report/data.json` — fields in `docs/data-contract.md` |
+| The GLM Coding Plan dashboard | `~/.claude/usage-report/dashboard.glm.html`, `history.glm.json`, `data.glm.json` — see "GLM Coding Plan dashboard" |
 
 ## What to do
 
@@ -37,13 +39,17 @@ pruning does not erase anything; renders a dashboard and can publish it as an ar
    one in force on its date (`plan_history`), and a plan with no reading of its own gets no
    percentage (shown as "?"). Rescaling "Pro = Max ÷ 5" was tested and does not hold.
 2. **Rebuild:** `claude-usage-dashboard` (add `--open` to open it in a browser). Scanning 100+
-   sessions takes up to a minute.
-3. **Publish the artifact** with the Artifact tool, using `~/.claude/usage-report/dashboard.artifact.html`.
-   If `config.json` has an `artifact_url`, pass it as `url` to update the same page. If not, publish
+   sessions takes up to a minute; a GLM build reads the logs twice over and takes somewhat longer.
+   `--dashboard claude|glm` builds the other page for one run.
+3. **Publish the artifact** with the Artifact tool, using `~/.claude/usage-report/dashboard.artifact.html`
+   (`dashboard.glm.artifact.html` for GLM).
+   If `config.json` has an `artifact_url` (for GLM, under `glm`), pass it as `url` to update the same page. If not, publish
    fresh (favicon 📊), then write the returned address into `config.json` → `artifact_url`.
 4. **Answer with the script's own numbers:** active hours over 30 days, the three group shares and
    the work total, calls and output, limit usage — labelled "calibrated" or "factory guess". An
-   uncalibrated limit is a placeholder; say so rather than presenting it as fact.
+   uncalibrated limit is a placeholder; say so rather than presenting it as fact. For GLM, quote the
+   `z.ai: … credits this week (the logs explain …)` line: what is left comes from z.ai and is exact;
+   the logs see Claude Code alone.
 
 ## Settings (`config.json`)
 
@@ -62,6 +68,45 @@ pruning does not erase anything; renders a dashboard and can publish it as an ar
 | `idle_minutes` | the gap after which time stops counting as active (10) |
 | `break_minutes`, `remind_after_minutes` | more than `break_minutes` (15) of quiet after Claude's last move before your next message is a break; the `--break-check` hook reminds you after `remind_after_minutes` (90) without one |
 | `lang` | dashboard language; `ru` needs `i18n/ru.json` |
+| `dashboard` | which one a plain run builds: `"claude"` (default) or `"glm"`; `--dashboard claude\|glm` picks one for a single run |
+
+## GLM Coding Plan dashboard (z.ai)
+
+Claude Code can run on the z.ai GLM Coding Plan (`ANTHROPIC_BASE_URL=https://api.z.ai/api/anthropic`). Its
+usage is in the same logs, under the `glm*` models. `"dashboard": "glm"` in `config.json` makes every run — the
+scheduler's and the refresh button's — build `dashboard.glm.html` beside `dashboard.html` instead of the Claude
+page; the GLM settings live under `config.json` → `glm` and take the common ones (time zone, groups, holidays,
+git) from the top. Nothing of the Claude plans, promos or readings reaches it.
+
+- **What is counted:** the calls of `glm.models` (default `["glm*"]`) and the time of the sessions holding them; a
+  session log without such a call is not read. One unit is one credit: `glm.token_weights` are the plan's credit
+  multipliers x 100 (a call's tokens x these / 1M). Off-peak a call is charged `glm.peak.off_peak` (half); peak is
+  Monday to Friday 14:00-18:00 in Singapore. Since the price changes by the hour, each call is priced when it is
+  made and its credits are stored with its tokens (`units` on the model's entry in the history); the template
+  multiplies "tokens x weights" by `charged()` — the stored charge over the standard one — in its three sums.
+- **Limits are published:** `glm.plans` carry `five` and `week` credits (Lite 2,000 / 10,000, Pro 12,000 / 60,000,
+  Max 28,000 / 140,000), so no calibration is needed.
+- **The reading comes from z.ai itself**, on every run: `GET https://api.z.ai/api/monitor/usage/quota/limit`,
+  the call z.ai's own plugin `glm-plan-usage` makes. The plan's key is read from `~/.claude/settings.json`
+  (`env.ANTHROPIC_AUTH_TOKEN`), through the same proxy if one is set there, and is sent only when
+  `ANTHROPIC_BASE_URL` is the host of `quota_url` — pointed at another provider, nothing is sent. The key is never
+  printed. The answer holds two `CREDIT_LIMIT`s (the smaller is the 5-hour window) with `currentValue`, `usage`
+  and `nextResetTime`, and `level`, the plan; a plan z.ai names that `plan_history` does not know starts today with
+  the credits z.ai reports.
+- **The week follows the reading:** its `units` are z.ai's counter, whoever spent the credits; `logged` is the share
+  the logs explain (also a line in the week bar's tooltip and in the run's summary). A week without a reading is
+  counted from the logs and is understated; the paid month takes the reading's share over its own logs.
+- **The 5-hour window** is the plan's `five` credits in size, and its fill and reset come from the reading.
+- **The page is the same template in other words** (`GLM_SKIN` in the script, `en` and `ru`): z.ai where the
+  words named Claude Code or `/usage`, credits instead of units, the Fable row hidden. A rule that no longer
+  finds its place in the template is reported with the untranslated strings (`glm wording: …`).
+- **z.ai counts more than the logs do** when other tools work on the same plan key: only Claude Code is in the
+  logs. Give both numbers.
+- **Prices change:** check `glm.token_weights` against https://docs.z.ai/devpack/overview when z.ai changes its
+  multipliers or ends a promo (the GLM-5.3-Flash promo of 24 Nov - 24 Dec 2026 is already in the published
+  multipliers, 1.15 / 0.28 / 4). Past days keep the credits they were charged.
+- **The Claude page** stays where it was and is not rebuilt; `--dashboard claude` builds it by hand. It counts
+  GLM calls at the `default` weights and shows a warning for them.
 
 ## A look of your own (Claude Design)
 
@@ -97,7 +142,9 @@ the checkout or Python. The button runs a quick build (`--quick`: only the logs 
 last build, a few seconds; older days come from `history.json`) and shows its stage and percent under the button,
 read from `progress.js` in the data folder. Config changes reach older days on the next full run, so keep the
 scheduler on full builds. The button is only on the local `dashboard.html`, never in the artifact. The scheduler does
-not publish the artifact; that is step 3, from a session.
+not publish the artifact; that is step 3, from a session. With `"dashboard": "glm"` the same scheduler task and
+the same refresh button build the GLM page (`dashboard.glm.html`, its own `history.glm.json`) and fetch z.ai's
+reading twice a day; leave the task a time limit well above a full build.
 
 ## Break reminder (hook)
 
@@ -126,5 +173,14 @@ shows a reminder, at most every 30 min. It never blocks a prompt and does not sc
   routines (the endpoint's `seven_day_breakdown` shows the split). So the weekly gauge can sit a few
   points below `/usage`, most visibly right after a cloud routine; daily readings even it out.
 - Personal projects are visible in the report — do not drop it into a work repository.
+- GLM dashboard: z.ai alone knows what is left of the week and of the 5-hour window, and what the
+  other tools on the plan key spend (the logs hold Claude Code only). Without a reading — no network,
+  a key for another host, an endpoint that changed its shape — the week is counted from the logs and
+  is understated, and the page says so ("No reading from z.ai yet"). The endpoint is not in z.ai's
+  documentation: its shape is known from the answer of 27 Nov 2026 and from the `glm-plan-usage`
+  plugin; should it change, `parse_quota` returns `(None, None)` and the logs remain. A session that
+  mixes GLM and other models counts by the GLM calls, but for all of its time.
 - Core checks: `python test_usage_report.py` in this folder.
 - `--adopt` rewrites the packaged template, so run it from a checkout, not from an ephemeral `uvx` install.
+  It rewrites the one template both dashboards share: after a design pass, look for `glm wording: …`
+  in the GLM run's output and mend the changed rules in `GLM_SKIN`.

@@ -586,6 +586,8 @@ const DATA = /*__DATA__*/null;
   const fmtHM = (sec) => { const m = Math.round(sec / 60); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; };
   const WEIGHTS = DATA.token_weights, weightKeys = Object.keys(WEIGHTS).filter((k) => k !== 'default').sort((a, b) => b.length - a.length);
   const weightsFor = (m) => WEIGHTS[weightKeys.find((k) => m.startsWith(k)) || 'default'];   // longest prefix first, as in the script
+  // tokens x weights against what was charged: 1, unless the day's entry carries x.units (priced call by call, where the price changes by the hour)
+  const charged = (m, x) => { const w = weightsFor(m), s = (x.input * w.input + x.cache_create * w.cache_create + x.cache_read * w.cache_read + x.output * w.output) / 1e6; return x.units != null && s ? x.units / s : 1; };
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
   // ---------- periods ----------
@@ -617,10 +619,10 @@ const DATA = /*__DATA__*/null;
           M.calls += x.calls; M.output += x.output; M.cache_read += x.cache_read;
           P.calls += x.calls; P.output += x.output; A.calls += x.calls; dcalls += x.calls;
           for (const k of Object.keys(A.tok)) A.tok[k] += x[k] || 0;
-          const w = weightsFor(m), th = x.thinking || 0;
+          const w = weightsFor(m), th = x.thinking || 0, f = charged(m, x);
           dt[0] += x.cache_read; dt[1] += x.cache_create + x.input; dt[2] += x.output - th; dt[3] += th;
-          du[0] += x.cache_read * w.cache_read / 1e6; du[1] += (x.cache_create * w.cache_create + x.input * w.input) / 1e6;
-          du[2] += (x.output - th) * w.output / 1e6; du[3] += th * w.output / 1e6;
+          du[0] += f * x.cache_read * w.cache_read / 1e6; du[1] += f * (x.cache_create * w.cache_create + x.input * w.input) / 1e6;
+          du[2] += f * (x.output - th) * w.output / 1e6; du[3] += f * th * w.output / 1e6;
         }
       }
       A.daily.push({ d: day.d, groups: dg, total: dg.reduce((a, b) => a + b, 0), calls: dcalls, units: du, tok: dt });
@@ -1358,7 +1360,7 @@ const DATA = /*__DATA__*/null;
     const W = DATA.token_weights, wKeys = Object.keys(W).filter((k) => k !== 'default').sort((a, b) => b.length - a.length);
     for (const day of A.days) for (const v of Object.values(day.p)) for (const [m, t] of Object.entries(v.models)) {
       const w = W[wKeys.find((k) => m.startsWith(k)) || 'default'];   // the config's weights, longest prefix first, as in the script
-      const u = (t.input * w.input + t.cache_create * w.cache_create + t.cache_read * w.cache_read + t.output * w.output) / 1e6;
+      const u = charged(m, t) * (t.input * w.input + t.cache_create * w.cache_create + t.cache_read * w.cache_read + t.output * w.output) / 1e6;
       modelUnits[m] = (modelUnits[m] || 0) + u; modelTotal += u;
     }
     const pct = (x, of) => of ? 100 * x / of : 0;
@@ -1525,7 +1527,7 @@ const DATA = /*__DATA__*/null;
         const out = Array(24).fill(0);
         for (const v of Object.values((dayMap[d] || {}).p || {})) {
           let u = 0;
-          for (const [m, t] of Object.entries(v.models)) { const w = TW[twKeys.find((k) => m.startsWith(k)) || 'default']; u += (t.input * w.input + t.cache_create * w.cache_create + t.cache_read * w.cache_read + t.output * w.output) / 1e6; }
+          for (const [m, t] of Object.entries(v.models)) { const w = TW[twKeys.find((k) => m.startsWith(k)) || 'default']; u += charged(m, t) * (t.input * w.input + t.cache_create * w.cache_create + t.cache_read * w.cache_read + t.output * w.output) / 1e6; }
           const hs = v.hours || [], tot = hs.reduce((a, b) => a + b, 0);
           for (let h = 0; h < 24; h++) out[h] += u * (tot ? (hs[h] || 0) / tot : 1 / 24);
         }
