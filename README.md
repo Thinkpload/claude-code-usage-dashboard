@@ -168,6 +168,9 @@ still builds the Claude one by hand.
   pointed at another provider, nothing is sent — and is never printed.
 - **Both numbers.** The week follows z.ai's counter, whoever spent the credits; the page also shows the share the
   Claude Code logs explain, since other tools on the same plan key are invisible to the logs.
+- **What is left.** The week and the month bars read what is left of the limit, the complement of the share spent; a
+  switch in the week bar's header (`Left | Spent`) returns the share spent, and the browser remembers the choice.
+  The Claude page always reads what is spent.
 - **The same page in other words.** Credits instead of load units, z.ai instead of Claude Code and `/usage` where
   the words named them, no Fable row.
 

@@ -158,6 +158,9 @@ a:hover{color:color-mix(in srgb,var(--accent) 80%,#fff)}
 .rail .fold:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .rail .fold::after{content:'▸';display:inline-block;margin-left:4px}
 .rail .fold[aria-expanded="true"]::after{transform:rotate(90deg)}
+.rail-head .eff-tabs{margin:0 0 0 auto;align-items:center;flex-wrap:nowrap}
+.rail-head:has(.eff-tabs) .pct{white-space:nowrap}
+@media (max-width:520px){.rail-head:has(.eff-tabs){flex-wrap:wrap}.rail-head:has(.eff-tabs) .cap{flex:1}.rail-head .eff-tabs{order:3;flex-basis:100%;margin:0}}
 /* 0fr ↔ 1fr animates the row's real height; the margin stands in for the rails' 17px gap, which cannot animate */
 #fable-wrap{display:grid;grid-template-rows:1fr;margin-top:17px}
 #fable-wrap>.rail{min-height:0;overflow:hidden;padding-bottom:5px;margin-bottom:-5px}
@@ -795,6 +798,12 @@ const DATA = /*__DATA__*/null;
   }
   let dueClock, fableOpen = false;   // the Fable row is folded under the main bar; the choice survives re-renders and reloads
   try { fableOpen = localStorage.getItem('ccusage.fable') === 'open'; } catch (e) { /* no storage */ }
+  // what the rails read: the share of the limit spent, or (REMAIN) the share left; a page built on REMAIN carries a switch, and the browser remembers its choice
+  const REMAIN = false;
+  let remain = REMAIN;
+  try { const s = REMAIN && localStorage.getItem('ccusage.remain'); if (s) remain = s === '1'; } catch (e) { /* no storage */ }
+  // a share of the limit, in %, as the page shows it (the two views add up to 100), and where it stands on the track: the remaining view is the spent one mirrored
+  const shown = (pct) => remain && pct != null ? Math.max(0, 100 - ru(pct, 0)) : ru(pct, 0), along = (pct) => remain ? 100 - pct : pct;
   function weekInstrument() {
     const host = $('week');
     const cur = DATA.weeks[DATA.weeks.length - 1];
@@ -845,14 +854,16 @@ const DATA = /*__DATA__*/null;
       if (lead > 1) calm = hitMoment(planAt, now, reset, 100 / Math.max(cur.pct, cur.fable_pct ?? 0));
     }
 
+    // what a rail says of its budget: what was spent of it or, in the remaining view, what is left
+    const of = (units, budget) => remain ? `<b>${ru(Math.max(0, budget - units), 0)}</b> of <b>${ru(budget, 0)}</b> units left` : `<b>${ru(units, 0)}</b> of <b>${ru(budget, 0)}</b> units`;
     const rail = (id, label, pct, units, budget, thin, marks = '', head = '') =>
       `<div class="rail" id="${id}">
          <div class="rail-head">
-           <span class="cap">${label}, ${budget != null ? `<b>${ru(units, 0)}</b> of <b>${ru(budget, 0)}</b> units` : `<b>${ru(units, 0)}</b> units against an unknown budget`}</span>
-           ${head}<span class="pct">${pct == null ? '—' : ru(pct, 0) + ' %'}</span>
+           <span class="cap">${label}, ${budget != null ? of(units, budget) : `<b>${ru(units, 0)}</b> units against an unknown budget`}</span>
+           ${head}<span class="pct">${pct == null ? '—' : shown(pct) + ' %'}</span>
          </div>
          <div class="track${thin ? ' thin' : ''}">
-           <i class="${thin ? 'alt' : ''}${(pct ?? 0) >= 100 ? ' full' : ''}" style="width:${Math.min(100, pct ?? 0)}%"></i>
+           <i class="${thin ? 'alt' : ''}${(pct ?? 0) >= 100 && !remain ? ' full' : ''}" style="width:${Math.min(100, pct == null ? 0 : remain ? shown(pct) : pct)}%"></i>
            <b class="due"></b>${thin ? '' : `<small class="due-n" id="${id}-due"></small>`}${marks}
          </div>
        </div>`;
@@ -881,14 +892,14 @@ const DATA = /*__DATA__*/null;
     const bmDue = (t) => Math.max(0, Math.min(1, (t - bmStart) / (bmEnd - bmStart)));
     // the limit weeks of the month: notches where one ends and the next begins, each one's share of its own limit in the tip
     const mWeeks = bmOn ? monthWeeks(bm) : [];
-    const bmNotches = mWeeks.filter((x) => x.a > bmStart).map((x) => `<b class="wk" style="left:${(100 * (x.a - bmStart) / (bmEnd - bmStart)).toFixed(1)}%"></b>`).join('');
+    const bmNotches = mWeeks.filter((x) => x.a > bmStart).map((x) => `<b class="wk" style="left:${along(100 * (x.a - bmStart) / (bmEnd - bmStart)).toFixed(1)}%"></b>`).join('');
     const bmRail = !bmOn ? '' :
       `<div class="rail" id="rail-month">
          <div class="rail-head">
-           <span class="cap">Paid month ${fmtSpan(bm)}, <b>${ru(bm.budget_units, 0)}</b> of <b>${ru(bm.budget, 0)}</b> units</span>
-           <span class="pct">${ru(bm.pct, 0)} %</span>
+           <span class="cap">Paid month ${fmtSpan(bm)}, ${of(bm.budget_units, bm.budget)}</span>
+           <span class="pct">${shown(bm.pct)} %</span>
          </div>
-         <div class="track thin"><i class="${bm.pct >= 100 ? 'full' : ''}" style="width:${Math.min(100, bm.pct)}%"></i>${bmNotches}<b class="due"></b></div>
+         <div class="track thin"><i class="${bm.pct >= 100 && !remain ? 'full' : ''}" style="width:${Math.min(100, remain ? shown(bm.pct) : bm.pct)}%"></i>${bmNotches}<b class="due"></b></div>
        </div>`;
 
     host.innerHTML =
@@ -897,8 +908,8 @@ const DATA = /*__DATA__*/null;
          <p class="w-call">${call}</p>
          <p class="w-line">${line}</p>
          <div class="w-rails">
-           <div>${rail('rail-all', 'All models', cur.pct, cur.units, cur.budget, false, f5ticks.map((x) => `<b class="h5" style="left:${x.toFixed(1)}%"></b>`).join(''),
-             `<button type="button" class="fold" id="fable-fold" title="Show or hide the Fable row" aria-controls="fable-wrap" aria-expanded="${fableOpen}">Fable ${cur.fable_pct == null ? '—' : ru(cur.fable_pct, 0) + ' %'}</button>`)}
+           <div>${rail('rail-all', 'All models', cur.pct, cur.units, cur.budget, false, f5ticks.map((x) => `<b class="h5" style="left:${along(x).toFixed(1)}%"></b>`).join(''),
+             `${REMAIN ? `<span class="eff-tabs" id="swap" role="group" aria-label="what the bars read"><button type="button" data-remain="1" aria-pressed="${remain}">Left</button><button type="button" data-remain="0" aria-pressed="${!remain}">Spent</button></span>` : ''}<button type="button" class="fold" id="fable-fold" title="Show or hide the Fable row" aria-controls="fable-wrap" aria-expanded="${fableOpen}">Fable ${cur.fable_pct == null ? '—' : ru(cur.fable_pct, 0) + ' %'}</button>`)}
            <div id="fable-wrap"${fableOpen ? '' : ' class="shut" inert'}>${rail('rail-fable', 'Fable (own budget)', cur.fable_pct, cur.fable_units, cur.fable_budget, true)}</div></div>
            ${bmRail}
            ${ccRail}
@@ -912,18 +923,23 @@ const DATA = /*__DATA__*/null;
     // the button sits inside the main bar: its tip is about the bar, not the button
     $('fable-fold').addEventListener('mouseenter', () => { tip.hidden = true; });
     $('fable-fold').addEventListener('click', (e) => { fableOpen = !fableOpen; try { localStorage.setItem('ccusage.fable', fableOpen ? 'open' : 'shut'); } catch (x) { /* no storage */ } e.currentTarget.setAttribute('aria-expanded', fableOpen); const w = $('fable-wrap'); w.classList.toggle('shut', !fableOpen); w.inert = !fableOpen; });
-    const pos = (100 * plan).toFixed(1) + '%', label = $('rail-all-due');
+    if (REMAIN) {
+      // as with the fold: the switch sits inside the main bar, whose tip is about the bar, not the switch
+      $('swap').addEventListener('mouseenter', () => { tip.hidden = true; });
+      $('swap').querySelectorAll('button').forEach((b) => b.addEventListener('click', () => { remain = b.dataset.remain === '1'; try { localStorage.setItem('ccusage.remain', remain ? '1' : '0'); } catch (x) { /* no storage */ } weekInstrument(); }));
+    }
+    const pos = along(100 * plan).toFixed(1) + '%', label = $('rail-all-due');
     host.querySelectorAll('#rail-all .due, #rail-fable .due').forEach((n) => { n.style.left = pos; });
-    label.style.left = pos; label.style.transform = `translateX(-${pos})`; label.textContent = ru(plan * 100, 0) + ' %';
-    if (bmOn) host.querySelector('#rail-month .due').style.left = (100 * bmDue(now)).toFixed(1) + '%';
+    label.style.left = pos; label.style.transform = `translateX(-${pos})`; label.textContent = shown(plan * 100) + ' %';
+    if (bmOn) host.querySelector('#rail-month .due').style.left = along(100 * bmDue(now)).toFixed(1) + '%';
     // whenPhrase without its "around": the caption is too short for hedging
     if (calm) $('d-calm').textContent = `×1 → in ${dur(Math.ceil((calm - now) / 36e5) * 36e5)} · ${whenPhrase(calm, now).replace(/ \S+ (?=\d)/, ' ')}`;
     // the whole instrument is redrawn every minute, but not under an open tooltip: it would outlive the node it points at
     clearInterval(dueClock); dueClock = setInterval(() => { if (tip.hidden) weekInstrument(); }, 6e4);
 
     if (k != null) bindTip($('dial'), `<b>Pace gauge</b> - actual ÷ plan<br><span class="k">plan for this hour</span> ${ru(plan * 100, 0)} %${prof ? '' : ' (linear: too little history for a profile)'}<br><span class="k">all models</span> ${ru(cur.pct, 0)} % → ×${ru(k, 2)}${kF != null ? `<br><span class="k">Fable</span> ${ru(cur.fable_pct, 0)} % → ×${ru(kF, 2)}` : ''}`);
-    if (known) bindTip($('rail-all'), () => `<b>All models</b><br>${ru(cur.units, 0)} of ${ru(cur.budget, 0)} units - ${ru(cur.pct, 0)} %<br><span class="k">due now</span> ${ru(planAt(new Date()) * 100, 0)} %<br><span class="k">time elapsed</span> ${ru(100 * Math.min(1, (new Date() - start) / span), 0)} %` +
-      (f5 ? `<br><span class="k">5-hour window</span> ≈ ${ru(f5.budget, 0)} units = ${ru(f5.step, 1)} % of the week<br><span class="k">open window</span> ${f5.open ? `${ru(f5.pct, 0)} % used, resets ${hhmm(parseAt(f5.reset))}` : 'none, the next one opens with the first message'}<br>The ticks: where the rest of the open window takes you, then each full window after it, as many as open before the reset. Sized from ${f5.readings} /usage readings of the 5-hour limit.` : ''));
+    if (known) bindTip($('rail-all'), () => `<b>All models</b><br>${ru(cur.units, 0)} of ${ru(cur.budget, 0)} units - ${ru(cur.pct, 0)} %<br>${remain ? `<span class="k">left</span> ${ru(Math.max(0, cur.budget - cur.units), 0)} of ${ru(cur.budget, 0)} units - ${shown(cur.pct)} %<br>` : ''}<span class="k">due now</span> ${shown(planAt(new Date()) * 100)} %<br><span class="k">time elapsed</span> ${ru(100 * Math.min(1, (new Date() - start) / span), 0)} %` +
+      (f5 ? `<br><span class="k">5-hour window</span> ≈ ${ru(f5.budget, 0)} units = ${ru(f5.step, 1)} % of the week<br><span class="k">open window</span> ${f5.open ? `${remain ? `${shown(f5.pct)} % left` : `${ru(f5.pct, 0)} % used`}, resets ${hhmm(parseAt(f5.reset))}` : 'none, the next one opens with the first message'}<br>The ticks: where the rest of the open window takes you, then each full window after it, as many as open before the reset. Sized from ${f5.readings} /usage readings of the 5-hour limit.` : ''));
     if (ccOn) bindTip($('rail-credit'), `<b>Cloud session credit</b><br>$${ru(cc.used, 2)} of $${ru(cc.limit, 0)} spent · $${ru(ccLeft, 2)} left${ccEnd ? `<br><span class="k">burns out</span> ${fmtDate(cc.expires.slice(0, 10))}, ${hhmm(ccEnd)} · in ${dur(ccEnd - now)}<br><span class="k">to use it up</span> ~$${ru(ccLeft / Math.max(1, (ccEnd - now) / 864e5), 0)} a day` : ''}<br><span class="k">as of</span> ${cc.at}<br>Pays for cloud sessions first: Claude Code on the web and in the mobile app, cloud sessions started from the terminal, routines (/schedule). Once it is spent or burns out, cloud sessions draw on the plan limit again.`);
     if (bmOn) bindTip($('rail-month'), () => `<b>Paid month ${fmtSpan(bm)}</b><br>${ru(bm.budget_units, 0)} of ${ru(bm.budget, 0)} units - ${ru(bm.pct, 0)} %<br><span class="k">month gone by</span> ${ru(100 * bmDue(new Date()), 0)} %<br><span class="k">left</span> ${dur(Math.max(0, bmEnd - new Date()))} · up to ${ru(Math.max(0, bm.budget - bm.budget_units), 0)} units<br>The most the limit allows in the month: each week’s budget for its days in it, the days still ahead at this week’s budget.` +
       mWeeks.map((x) => `<br><span class="k">${fmtSpan(x.w)}</span> ${x.w.pct == null ? '—' : ru(x.w.pct, 0) + ' %'}${x.w.partial ? ' so far' : ''}${x.share < 0.995 ? ` · ${ru(x.share * 7, 1)} d in the month` : ''}`).join(''));

@@ -820,6 +820,10 @@ def test_glm_page_is_the_same_template_in_other_words():
         assert "#fable-fold,#fable-wrap{display:none}" in page and '<span><i class="k-dsh"></i>Fable</span>' not in page
         assert "z.ai GLM Coding Plan · ${DATA.limits.plan_now}" in page and "const last = DATA.limits.observations[nObs - 1] || {}" in page
         assert "cur.logged != null" in page and "charged(m, x)" in page
+        # the page reads what is left of the limit and carries the switch back to what is spent
+        assert "const REMAIN = true;" in page and 'id="swap"' in page and "localStorage.getItem('ccusage.remain')" in page
+    assert ">Остаток</button>" in ru_page and ">Расход</button>" in ru_page and ">Left</button>" in en_page and ">Spent</button>" in en_page
+    assert "const REMAIN = false;" in claude, "the Claude page reads what is spent and carries no switch"
     assert "Счётчик Claude Code" not in ru_page and "единицы нагрузки" not in ru_page and " ед." not in ru_page and "'спрашиваю остаток у z.ai'" in ru_page
     assert "load units" not in en_page and "'asking z.ai'" in en_page and "z.ai does not publish what an effort level costs." in en_page
     # a language without rules stays as it is; a rule whose text is gone from the template is reported, not skipped in silence

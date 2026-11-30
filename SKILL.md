@@ -100,6 +100,12 @@ git) from the top. Nothing of the Claude plans, promos or readings reaches it.
 - **The page is the same template in other words** (`GLM_SKIN` in the script, `en` and `ru`): z.ai where the
   words named Claude Code or `/usage`, credits instead of units, the Fable row hidden. A rule that no longer
   finds its place in the template is reported with the untranslated strings (`glm wording: …`).
+- **The page reads what is left:** the week and the paid-month bars show the share of the limit left and the credits
+  left (the complement of the share spent; the two readings add up to 100), with the "where you should be now" mark
+  and the 5-hour ticks mirrored to match and the bar's tip carrying both readings. A switch in the week bar's
+  header, `Left | Spent`, returns the share spent, and the browser remembers the choice. It is the template's
+  `REMAIN`, turned on by a `GLM_SKIN` rule; the Claude page always reads what is spent. The pace gauge, its verdict
+  and the history charts are about what was spent and do not change.
 - **z.ai counts more than the logs do** when other tools work on the same plan key: only Claude Code is in the
   logs. Give both numbers.
 - **Prices change:** check `glm.token_weights` against https://docs.z.ai/devpack/overview when z.ai changes its

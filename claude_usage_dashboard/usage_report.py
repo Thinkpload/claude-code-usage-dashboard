@@ -1051,12 +1051,14 @@ def hide_prompts(data):
 
 
 # The GLM page is the same template in other words: what names Claude, Fable and /usage gives way to z.ai's, units
-# become credits, the Fable row is hidden. A rule is (old, new) for every occurrence, (first, last, new) for the first
+# become credits, the Fable row is hidden, and the rails read what is left of the limit (REMAIN), with a switch back
+# to what is spent. A rule is (old, new) for every occurrence, (first, last, new) for the first
 # span from `first` up to `last`, and (first, None, new) for the first `first` alone. Rules that no longer match
 # the template are reported, as untranslated strings are.
 GLM_SKIN = {
     "en": [
         ("</style>", "#fable-fold,#fable-wrap{display:none}\n</style>"),
+        ("const REMAIN = false;", "const REMAIN = true;"),
         ('<span><i class="k-dsh"></i>Fable</span>', ""),
         ('<span><i class="sw" style="background:var(--r3)"></i>Fable</span><span class="muted">? - that plan\'s budget is not calibrated</span>', ""),
         ("Claude Code usage", "GLM Coding Plan usage"),
@@ -1088,6 +1090,7 @@ GLM_SKIN = {
     ],
     "ru": [
         ("</style>", "#fable-fold,#fable-wrap{display:none}\n</style>"),
+        ("const REMAIN = false;", "const REMAIN = true;"),
         ('<span><i class="k-dsh"></i>Fable</span>', ""),
         ('<span><i class="sw" style="background:var(--r3)"></i>Fable</span><span class="muted">? — бюджет тарифа не откалиброван</span>', ""),
         ("Счётчик Claude Code", "Счётчик GLM Coding Plan"),
